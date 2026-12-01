@@ -5,10 +5,7 @@ import java.time.Instant
 import java.util.UUID
 
 @Entity
-@Table(
-    name = "password_reset_token",
-    indexes = [Index(name = "idx_password_reset_token_user", columnList = "user_id")]
-)
+@Table(name = "password_reset_token")
 class PasswordResetToken(
     @Id
     val id: UUID = UUID.randomUUID(),

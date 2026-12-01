@@ -37,12 +37,7 @@ enum class TipStatus {
         // Hit on every "received"/"sent" history page load (paginated,
         // fetch-joined queries in TipRepository).
         Index(name = "idx_tip_receiver_created_local", columnList = "receiver_id,created_at_local"),
-        Index(name = "idx_tip_sender_created_local", columnList = "sender_id,created_at_local"),
-
-        // Stripe payment_failed / canceled webhooks look tips up by nonce alone.
-        Index(name = "idx_tip_nonce", columnList = "nonce"),
-        // Admin console date-range figures.
-        Index(name = "idx_tip_created_at", columnList = "created_at")
+        Index(name = "idx_tip_sender_created_local", columnList = "sender_id,created_at_local")
     ]
 )
 open class Tip(
@@ -113,4 +108,4 @@ open class Tip(
 
     @Column(name = "updated_at")
     var updatedAt: Instant? = null
-)
+)
