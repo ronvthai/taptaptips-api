@@ -70,6 +70,11 @@ class ThankYouController(
     @GetMapping("/blocked")
     fun blocked(): Map<String, Any> = mapOf("blocked" to service.blocked(authUserId()))
 
+    /** Block a person's thank-yous by user id (Tip Summary → Sent → expand). */
+    @PostMapping("/blocked/{userId}")
+    fun blockUser(@PathVariable userId: UUID): Map<String, Any> =
+        mapOf("updated" to service.blockUser(authUserId(), userId))
+
     @DeleteMapping("/blocked/{userId}")
     fun unblock(@PathVariable userId: UUID): Map<String, Any> {
         service.unblock(authUserId(), userId)
