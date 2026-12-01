@@ -9,6 +9,8 @@ import org.slf4j.LoggerFactory
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.domain.PageRequest
 import org.springframework.http.HttpStatus
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.server.ResponseStatusException
@@ -35,7 +37,8 @@ class ThankYouService(
     private val thanks: ThankYouRepository,
     private val contacts: ThankYouContactRepository,
     private val tips: TipRepository,
-    private val users: AppUserRepository
+    private val users: AppUserRepository,
+    private val jdbc: NamedParameterJdbcTemplate
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -117,9 +120,17 @@ class ThankYouService(
 
     /** tipId → emojis for tips the caller already thanked (so the app hides the button). */
     @Transactional(readOnly = true)
+    // given(), inbox() and blocked() run every time Tip Summary opens or the
+    // app comes back to the foreground. They read plain columns with SQL:
+    // loading ThankYou / AppUser entities pulled both users' full rows
+    // (profile photos included) for every thank-you on the list.
     fun given(callerId: UUID): Map<String, List<String>> =
-        thanks.findByFromUser_IdAndCreatedAtAfter(callerId, Instant.now().minus(THANK_WINDOW + Duration.ofDays(1)))
-            .associate { it.tipId.toString() to split(it.emojis) }
+        jdbc.query(
+            "SELECT tip_id, emojis FROM thank_you WHERE from_user_id = :me AND created_at > :since",
+            MapSqlParameterSource("me", callerId)
+                .addValue("since", java.sql.Timestamp.from(Instant.now().minus(THANK_WINDOW + Duration.ofDays(1))))
+        ) { rs, _ -> rs.getString("tip_id") to split(rs.getString("emojis") ?: "") }
+            .toMap()
 
     // ── Tip-sender side ──────────────────────────────────────────────────────
 
@@ -138,12 +149,31 @@ class ThankYouService(
 
     @Transactional(readOnly = true)
     fun inbox(callerId: UUID): Inbox {
-        val items = thanks.findInbox(
-            callerId,
-            listOf(ThankYouStatus.PENDING, ThankYouStatus.SHOWN),
-            Instant.now().minus(INBOX_WINDOW),
-            PageRequest.of(0, INBOX_LIMIT)
-        ).map { it.toItem() }
+        val items = jdbc.query(
+            """
+            SELECT t.id, t.tip_id, t.from_user_id, u.display_name, t.emojis, t.status, t.created_at
+              FROM thank_you t
+              JOIN app_user u ON u.id = t.from_user_id
+             WHERE t.to_user_id = :me
+               AND t.status IN ('PENDING', 'SHOWN')
+               AND t.created_at >= :since
+             ORDER BY t.created_at DESC
+             LIMIT :limit
+            """,
+            MapSqlParameterSource("me", callerId)
+                .addValue("since", java.sql.Timestamp.from(Instant.now().minus(INBOX_WINDOW)))
+                .addValue("limit", INBOX_LIMIT)
+        ) { rs, _ ->
+            InboxItem(
+                id = rs.getString("id"),
+                tipId = rs.getString("tip_id"),
+                fromUserId = rs.getString("from_user_id") ?: "",
+                fromName = rs.getString("display_name")?.takeIf { it.isNotBlank() } ?: "Someone",
+                emojis = split(rs.getString("emojis") ?: ""),
+                status = rs.getString("status"),
+                createdAt = rs.getTimestamp("created_at").toInstant().toString()
+            )
+        }
         return Inbox(
             pendingCount = thanks.countByToUser_IdAndStatus(callerId, ThankYouStatus.PENDING),
             items = items
@@ -203,10 +233,21 @@ class ThankYouService(
 
     @Transactional(readOnly = true)
     fun blocked(callerId: UUID): List<BlockedPerson> {
-        val rows = contacts.findByOwnerIdAndDecision(callerId, ThankYouDecision.BLOCKED)
-        val names = users.findAllById(rows.map { it.otherId }).associate { it.id to it.displayName }
-        return rows.sortedByDescending { it.updatedAt }.map {
-            BlockedPerson(it.otherId.toString(), names[it.otherId] ?: "Unknown", it.updatedAt.toString())
+        return jdbc.query(
+            """
+            SELECT c.other_id, u.display_name, c.updated_at
+              FROM thank_you_contact c
+              LEFT JOIN app_user u ON u.id = c.other_id
+             WHERE c.owner_id = :me AND c.decision = 'BLOCKED'
+             ORDER BY c.updated_at DESC
+            """,
+            MapSqlParameterSource("me", callerId)
+        ) { rs, _ ->
+            BlockedPerson(
+                rs.getString("other_id"),
+                rs.getString("display_name") ?: "Unknown",
+                rs.getTimestamp("updated_at").toInstant().toString()
+            )
         }
     }
 
