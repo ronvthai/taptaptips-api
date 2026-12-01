@@ -252,15 +252,24 @@ class ThankYouService(
     }
 
     /**
-     * Unblock: forget the decision, and put that person's hidden thank-yous
-     * back in the inbox as new (Accept / Block), so an accidental block can
-     * be fully undone. Their next thank-you asks again too.
+     * Unblock = undo the block completely: the person goes back to accepted,
+     * every thank-you hidden by the block shows again (emojis back on the
+     * Sent tips), and new thank-yous from them show right away with a push —
+     * no second Accept / Block prompt.
      */
     @Transactional
     fun unblock(callerId: UUID, otherId: UUID) {
-        contacts.deleteByOwnerIdAndOtherId(callerId, otherId)
-        val restored = thanks.updateStatusFrom(callerId, otherId, ThankYouStatus.HIDDEN, ThankYouStatus.PENDING, Instant.now())
-        log.info("💌 $callerId unblocked thank-yous from $otherId ($restored restored)")
+        val now = Instant.now()
+        val contact = contacts.findByOwnerIdAndOtherId(callerId, otherId)
+            ?: ThankYouContact(ownerId = callerId, otherId = otherId)
+        contact.decision = ThankYouDecision.ACCEPTED
+        contact.updatedAt = now
+        contacts.save(contact)
+
+        // HIDDEN only ever comes from a block, so all of it comes back.
+        var restored = thanks.updateStatusFrom(callerId, otherId, ThankYouStatus.HIDDEN, ThankYouStatus.SHOWN, now)
+        restored += thanks.updateStatusFrom(callerId, otherId, ThankYouStatus.PENDING, ThankYouStatus.SHOWN, now)
+        log.info("💌 $callerId unblocked thank-yous from $otherId ($restored shown again)")
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
