@@ -167,7 +167,21 @@ class ThankYouService(
         if (t.toUser?.id != callerId) {
             throw ResponseStatusException(HttpStatus.NOT_FOUND, "Thank-you not found")
         }
-        val otherId = t.fromUser!!.id
+        return applyDecision(callerId, t.fromUser!!.id, decision, newStatus)
+    }
+
+    /**
+     * Block thank-yous from a person directly — from the Tip Summary, before
+     * or after they've ever sent one. Same effect as blocking from the inbox.
+     */
+    @Transactional
+    fun blockUser(callerId: UUID, otherId: UUID): Int {
+        if (callerId == otherId) throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Can't block yourself")
+        if (!users.existsById(otherId)) throw ResponseStatusException(HttpStatus.NOT_FOUND, "User not found")
+        return applyDecision(callerId, otherId, ThankYouDecision.BLOCKED, ThankYouStatus.HIDDEN)
+    }
+
+    private fun applyDecision(callerId: UUID, otherId: UUID, decision: ThankYouDecision, newStatus: ThankYouStatus): Int {
         val now = Instant.now()
 
         val contact = contacts.findByOwnerIdAndOtherId(callerId, otherId)
