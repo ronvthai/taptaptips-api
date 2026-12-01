@@ -10,7 +10,6 @@ import com.taptaptips.server.repo.AppUserRepository
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
-import org.springframework.transaction.annotation.Transactional
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -73,7 +72,10 @@ class StripePaymentService(
 
     // ── Receiver onboarding ──────────────────────────────────────────────────
 
-    @Transactional
+    // No @Transactional on the methods below: each makes one or more Stripe
+    // network calls, and a transaction would hold a pooled DB connection for
+    // all of that time. They now write only their own columns, in one short
+    // UPDATE, after Stripe has answered.
     fun createConnectedAccount(user: AppUser): String {
         if (user.stripeAccountId != null) {
             logger.info("User ${user.id} already has Stripe account: ${user.stripeAccountId}")
@@ -121,11 +123,20 @@ class StripePaymentService(
                     ))
                     .build()
             )
+            val now = Instant.now()
+            if (userRepository.setStripeAccountIfAbsent(user.id, account.id, now) == 0) {
+                // Another request created one first (double-tap). Keep theirs.
+                val existing = userRepository.findById(user.id).orElse(null)?.stripeAccountId
+                logger.warn("⚠️ User ${user.id} already got Stripe account $existing; ${account.id} is unused")
+                if (existing != null) {
+                    user.stripeAccountId = existing
+                    return existing
+                }
+            }
             user.stripeAccountId  = account.id
             user.stripeOnboarded  = false
-            user.stripeLastChecked = Instant.now()
-            user.updatedAt        = Instant.now()
-            userRepository.save(user)
+            user.stripeLastChecked = now
+            user.updatedAt        = now
             logger.info("✅ Created Stripe account ${account.id} for user ${user.id}")
             return account.id
         } catch (e: StripeException) {
@@ -153,7 +164,6 @@ class StripePaymentService(
         }
     }
 
-    @Transactional
     fun checkAndUpdateOnboardingStatus(user: AppUser): Boolean {
         if (user.stripeAccountId == null) {
             logger.warn("⚠️ User ${user.id} has no Stripe account ID")
@@ -176,7 +186,9 @@ class StripePaymentService(
                         user.bankName  = bank.bankName
                     }
             }
-            userRepository.save(user)
+            userRepository.setOnboardingStatus(
+                user.id, isOnboarded, user.bankLast4, user.bankName, user.stripeLastChecked ?: Instant.now()
+            )
             logger.info("✅ Onboarding status for ${user.id}: $isOnboarded")
             isOnboarded
         } catch (e: StripeException) {
@@ -187,7 +199,6 @@ class StripePaymentService(
 
     // ── Sender / customer ────────────────────────────────────────────────────
 
-    @Transactional
     fun getOrCreateCustomer(user: AppUser): String {
         if (user.stripeCustomerId != null) return user.stripeCustomerId!!
         try {
@@ -198,9 +209,18 @@ class StripePaymentService(
                     .putMetadata("user_id", user.id.toString())
                     .build()
             )
+            val now = Instant.now()
+            if (userRepository.setStripeCustomerIfAbsent(user.id, customer.id, now) == 0) {
+                // Another request created one first. Use theirs so cards stay on one customer.
+                val existing = userRepository.findStripeCustomerId(user.id)
+                if (existing != null) {
+                    logger.warn("⚠️ User ${user.id} already has customer $existing; ${customer.id} is unused")
+                    user.stripeCustomerId = existing
+                    return existing
+                }
+            }
             user.stripeCustomerId = customer.id
-            user.updatedAt        = Instant.now()
-            userRepository.save(user)
+            user.updatedAt        = now
             logger.info("✅ Created Stripe customer ${customer.id} for user ${user.id}")
             return customer.id
         } catch (e: StripeException) {
@@ -239,7 +259,6 @@ class StripePaymentService(
         }
     }
 
-    @Transactional
     fun attachPaymentMethod(paymentMethodId: String, customerId: String, user: AppUser): PaymentMethod {
         try {
             val paymentMethod = PaymentMethod.retrieve(paymentMethodId)
@@ -257,7 +276,7 @@ class StripePaymentService(
 
             user.defaultPaymentMethodId = paymentMethodId
             user.updatedAt              = Instant.now()
-            userRepository.save(user)
+            userRepository.setDefaultPaymentMethod(user.id, paymentMethodId, user.updatedAt)
             logger.info("✅ Attached + set default payment method $paymentMethodId for user ${user.id}")
             return paymentMethod
         } catch (e: StripeException) {
@@ -685,4 +704,4 @@ data class FeeBreakdown(
     val platformFee: BigDecimal,
     val totalFee: BigDecimal,
     val receiverGets: BigDecimal
-)
+)

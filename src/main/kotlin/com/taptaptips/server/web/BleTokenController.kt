@@ -1,6 +1,6 @@
 package com.taptaptips.server.web
 
-import com.taptaptips.server.repo.AppUserRepository
+import com.taptaptips.server.service.AvatarStore
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.context.event.ApplicationReadyEvent
@@ -55,7 +55,7 @@ import java.util.concurrent.TimeUnit
 @RestController
 @RequestMapping("/ble")
 class BleTokenController(
-    private val users: AppUserRepository,
+    private val avatars: AvatarStore,
     private val jdbc: JdbcTemplate,
     @Value("\${ble.token-ttl-hours:720}") private val tokenTtlHours: Long,
     /**
@@ -79,6 +79,17 @@ class BleTokenController(
     private val userToToken = ConcurrentHashMap<String, String>()
 
     @Volatile private var dbReady = false
+
+    /** token → when the DB last said it doesn't exist (negative cache). */
+    private val unknownTokens = ConcurrentHashMap<String, Long>()
+    private val unknownTtlMs = 30_000L
+
+    private fun recentlyUnknown(token: String, now: Long): Boolean {
+        val at = unknownTokens[token] ?: return false
+        if (now - at < unknownTtlMs) return true
+        unknownTokens.remove(token, at)
+        return false
+    }
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "ble-token-gc").apply { isDaemon = true }
@@ -190,6 +201,7 @@ class BleTokenController(
         }
 
         tokenToUser[token] = TokenEntry(userId, now + ttlMs)
+        unknownTokens.remove(token)
 
         // Remove old token for this user if any
         val old = userToToken.put(userId, token)
@@ -224,11 +236,19 @@ class BleTokenController(
         // Memory first; anything missing (e.g. issued before a restart that
         // the warm-up didn't catch, or by another instance) comes from the DB
         // in one query.
-        val misses = tokens.filter { !tokenToUser.containsKey(it) }
+        // Tokens the DB just said it doesn't know are remembered briefly, so a
+        // phone advertising a dead token doesn't cost a DB query on every scan
+        // by every phone around it.
+        val misses = tokens.filter { !tokenToUser.containsKey(it) && !recentlyUnknown(it, now) }
         if (misses.isNotEmpty()) {
-            dbLookup(misses).forEach { (t, e) ->
+            val found = dbLookup(misses)
+            found.forEach { (t, e) ->
                 tokenToUser[t] = e
                 userToToken.putIfAbsent(e.userId, t)
+            }
+            if (dbReady) {
+                misses.filter { it !in found }.forEach { unknownTokens[it] = now }
+                if (unknownTokens.size > 20_000) unknownTokens.clear()
             }
         }
 
@@ -245,16 +265,20 @@ class BleTokenController(
 
         if (validEntries.isEmpty()) return BleResolveResponse(emptyList())
 
-        val usersById = users.findAllById(validEntries.map { it.second }.distinct())
-            .associateBy { it.id }
+        // Plain columns only — findAllById() loaded every user's whole row,
+        // profile photo included (or one extra query per user to check it).
+        // This endpoint runs every time a phone sees another phone, so it's
+        // the hottest read in the backend.
+        val profiles = avatars.profiles(validEntries.map { it.second }.distinct())
 
         val results = validEntries.mapNotNull { (token, userId) ->
-            val user = usersById[userId] ?: return@mapNotNull null
+            val p = profiles[userId] ?: return@mapNotNull null
             BleTokenProfile(
-                token       = token,
-                userId      = user.id.toString(),
-                displayName = user.displayName,
-                hasAvatar   = user.profilePicture != null
+                token         = token,
+                userId        = p.id.toString(),
+                displayName   = p.displayName,
+                hasAvatar     = p.hasAvatar,
+                avatarVersion = p.avatarVersion
             )
         }
 
@@ -364,6 +388,7 @@ class BleTokenController(
 
     private fun purgeExpired() {
         val now = System.currentTimeMillis()
+        unknownTokens.entries.removeIf { now - it.value >= unknownTtlMs }
         val expired = tokenToUser.entries.filter { it.value.expiresAt <= now }
         expired.forEach { (token, entry) ->
             tokenToUser.remove(token)
@@ -390,7 +415,13 @@ data class BleTokenProfile(
     val token: String,
     val userId: String,
     val displayName: String,
-    val hasAvatar: Boolean
+    val hasAvatar: Boolean,
+    /**
+     * Changes whenever the photo changes (md5 hex, same as the avatar ETag).
+     * Apps cache the photo per user and download it again only when this
+     * differs. Older apps ignore the field.
+     */
+    val avatarVersion: String? = null
 )
 
 data class BleResolveResponse(val results: List<BleTokenProfile>)

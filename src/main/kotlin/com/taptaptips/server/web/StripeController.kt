@@ -383,7 +383,7 @@ class StripeController(
         if (user.defaultPaymentMethodId == paymentMethodId) {
             user.defaultPaymentMethodId = null
             user.updatedAt = java.time.Instant.now()
-            userRepository.save(user)
+            userRepository.setDefaultPaymentMethod(user.id, null, user.updatedAt)
             logger.info("   Cleared default payment method")
         }
         
@@ -552,4 +552,4 @@ data class FeeBreakdownResponse(
     val stripePercent: String,         // "2.9" for display
     val stripeCents: String,           // "30" for display  
     val platformPercent: String        // "3.0" for display
-)
+)

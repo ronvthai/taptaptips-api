@@ -56,7 +56,9 @@ class StripeAccountHygiene(
     }
 
     fun fixAll() {
-        val accountIds = users.findAll().mapNotNull { it.stripeAccountId }.distinct()
+        // Ids only. findAll() loaded every user's full row (photo included)
+        // every hour and on every deploy, just to read this one column.
+        val accountIds = users.findAllStripeAccountIds()
         var fixed = 0
         accountIds.forEach { if (fixOne(it)) fixed++ }
         log.info("🧾 Stripe account hygiene: checked ${accountIds.size}, fixed $fixed")

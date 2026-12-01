@@ -96,6 +96,13 @@ class GuestTipService(
     fun linkFor(code: String): String = "${baseUrl.trimEnd('/')}/t/$code"
 
     /** The receiver behind a code, or null if the code is unknown. */
+    /** Just the user id behind a tip-link code — for the photo endpoint. */
+    fun receiverIdFor(rawCode: String): UUID? {
+        val code = rawCode.trim().uppercase()
+        if (!codeRegex.matches(code)) return null
+        return codes.findByCode(code)?.userId
+    }
+
     fun findReceiver(rawCode: String): Receiver? {
         val code = rawCode.trim().uppercase()
         if (!codeRegex.matches(code)) return null

@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
+import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
 import java.time.LocalDate
 import java.util.*
@@ -105,4 +106,51 @@ interface TipRepository : JpaRepository<Tip, UUID> {
     @Modifying
     @Query("UPDATE Tip t SET t.receiver = NULL WHERE t.receiver.id = :userId")
     fun nullifyReceiverReferences(@Param("userId") userId: UUID)
+
+    // ── Tip send: write the Stripe outcome without loading the row ────────────
+    // TipController no longer holds a transaction open across the Stripe call,
+    // so the charge.succeeded / payment_failed webhook can now reach the tip
+    // before these run. They therefore only move a tip that is still PENDING,
+    // and never overwrite ids the webhook already filled in.
+
+    @Transactional
+    @Modifying
+    @Query(
+        value = """
+            UPDATE tip
+               SET payment_intent_id = COALESCE(payment_intent_id, :pi),
+                   charge_id         = COALESCE(charge_id, :chargeId),
+                   status            = CASE WHEN status = 'PENDING' THEN :status ELSE status END,
+                   updated_at        = :now
+             WHERE id = :id
+        """,
+        nativeQuery = true
+    )
+    fun recordPaymentOutcome(
+        @Param("id") id: UUID,
+        @Param("pi") paymentIntentId: String,
+        @Param("chargeId") chargeId: String?,
+        @Param("status") status: String,
+        @Param("now") now: Instant
+    ): Int
+
+    @Transactional
+    @Modifying
+    @Query(
+        value = """
+            UPDATE tip
+               SET payment_intent_id = COALESCE(payment_intent_id, :pi),
+                   status            = 'FAILED',
+                   failure_reason    = :reason,
+                   updated_at        = :now
+             WHERE id = :id AND status = 'PENDING'
+        """,
+        nativeQuery = true
+    )
+    fun markFailedIfPending(
+        @Param("id") id: UUID,
+        @Param("pi") paymentIntentId: String?,
+        @Param("reason") reason: String?,
+        @Param("now") now: Instant
+    ): Int
 }

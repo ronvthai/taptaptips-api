@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
+import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
 import java.util.UUID
 
@@ -117,4 +118,48 @@ interface HeldTipRepository : JpaRepository<HeldTip, UUID> {
     @Modifying
     @Query("UPDATE HeldTip h SET h.senderId = NULL WHERE h.senderId = :userId")
     fun nullifySender(@Param("userId") userId: UUID)
+
+    // ── Tip send: Stripe outcome for the hold (see TipRepository) ─────────────
+    // Only moves AWAITING_PAYMENT → HELD; never undoes what the webhook did.
+
+    @Transactional
+    @Modifying
+    @Query(
+        value = """
+            UPDATE held_tip
+               SET payment_intent_id = COALESCE(payment_intent_id, :pi),
+                   charge_id         = COALESCE(charge_id, :chargeId),
+                   status            = CASE WHEN status = 'AWAITING_PAYMENT' AND :charged
+                                            THEN 'HELD' ELSE status END,
+                   held_at           = CASE WHEN status = 'AWAITING_PAYMENT' AND :charged
+                                            THEN :now ELSE held_at END,
+                   updated_at        = :now,
+                   version           = version + 1
+             WHERE id = :id
+        """,
+        nativeQuery = true
+    )
+    fun recordPaymentOutcome(
+        @Param("id") id: UUID,
+        @Param("pi") paymentIntentId: String,
+        @Param("chargeId") chargeId: String?,
+        @Param("charged") charged: Boolean,
+        @Param("now") now: Instant
+    ): Int
+
+    @Transactional
+    @Modifying
+    @Query(
+        value = """
+            UPDATE held_tip
+               SET status = 'FAILED', last_error = :error, updated_at = :now, version = version + 1
+             WHERE id = :id AND status = 'AWAITING_PAYMENT'
+        """,
+        nativeQuery = true
+    )
+    fun markFailedIfAwaiting(
+        @Param("id") id: UUID,
+        @Param("error") error: String?,
+        @Param("now") now: Instant
+    ): Int
 }

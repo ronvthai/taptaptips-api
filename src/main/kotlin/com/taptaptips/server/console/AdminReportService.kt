@@ -31,6 +31,7 @@ class AdminReportService(
     private val zoneId: ZoneId = runCatching { ZoneId.of(zone) }.getOrDefault(ZoneId.of("America/Los_Angeles"))
 
     companion object {
+        private const val OVERVIEW_TTL_MS = 60_000L
         private const val COMPLETED = "('SUCCEEDED','HELD')"
         const val MAX_PAGE_SIZE = 200
         const val MAX_EXPORT_ROWS = 50_000
@@ -104,7 +105,20 @@ class AdminReportService(
 
     // ── Overview ─────────────────────────────────────────────────────────────
 
+    /**
+     * The dashboard totals scan the whole tip / device / fcm_token tables.
+     * Cached for [OVERVIEW_TTL_MS] so refreshing the console, or leaving it
+     * open, doesn't repeat that work every few seconds.
+     */
+    @Volatile private var overviewCache: Pair<Long, Map<String, Any?>>? = null
+
     fun overview(): Map<String, Any?> {
+        val nowMs = System.currentTimeMillis()
+        overviewCache?.let { (at, value) -> if (nowMs - at < OVERVIEW_TTL_MS) return value }
+        return computeOverview().also { overviewCache = nowMs to it }
+    }
+
+    private fun computeOverview(): Map<String, Any?> {
         val now = Instant.now()
         val todayStart = LocalDate.now(zoneId).atStartOfDay(zoneId).toInstant()
         val p = MapSqlParameterSource()

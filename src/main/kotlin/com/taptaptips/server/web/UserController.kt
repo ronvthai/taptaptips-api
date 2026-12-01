@@ -40,7 +40,8 @@ class UserController(
     private val heldTipService: HeldTipService,
     private val heldTips: HeldTipRepository,
     private val nameModerator: DisplayNameModerator,
-    private val refreshTokens: com.taptaptips.server.security.RefreshTokenService
+    private val refreshTokens: com.taptaptips.server.security.RefreshTokenService,
+    private val avatars: com.taptaptips.server.service.AvatarStore
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val encoder = BCryptPasswordEncoder()
@@ -206,28 +207,45 @@ class UserController(
         if (file.isEmpty) return ResponseEntity.badRequest().body("empty file")
         if (file.size > 2_000_000) return ResponseEntity.badRequest().body("file too large")
 
-        val u = users.findById(id).orElseThrow()
-        u.profilePicture = file.bytes
-        u.updatedAt = java.time.Instant.now()
-        users.save(u)
+        // Straight UPDATE of the photo column — no need to load the user row
+        // (and its old photo) just to replace it. avatar_hash follows via trigger.
+        if (!avatars.save(id, file.bytes)) throw ResponseStatusException(HttpStatus.NOT_FOUND, "User not found")
         return ResponseEntity.ok(mapOf("status" to "OK"))
     }
 
     @GetMapping("/{id}/avatar")
-    fun getAvatar(@PathVariable id: UUID): ResponseEntity<ByteArray> {
-        val u = users.findById(id).orElseThrow()
-        val bytes = u.profilePicture ?: return ResponseEntity.notFound().build()
+    fun getAvatar(
+        @PathVariable id: UUID,
+        @RequestHeader(HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?
+    ): ResponseEntity<ByteArray> {
+        // Read the hash first; the photo itself is only read when the app
+        // doesn't already have this version. The ETag is the md5 of the
+        // bytes, exactly as before, so copies apps already cached stay valid.
+        val meta = avatars.meta(id) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "User not found")
+        if (!meta.hasAvatar) return ResponseEntity.notFound().build()
 
-        val md5 = MessageDigest.getInstance("MD5").digest(bytes)
-        val etag = md5.joinToString("") { "%02x".format(it) }
+        val cache = CacheControl.maxAge(Duration.ofDays(7)).cachePublic()
+        val etag = meta.hash
+        if (etag != null && ifNoneMatch != null && etagMatches(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED).cacheControl(cache).eTag(etag).build()
+        }
 
+        val bytes = avatars.bytes(id) ?: return ResponseEntity.notFound().build()
+        val finalTag = etag ?: MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
         return ResponseEntity.ok()
             .contentType(MediaType.IMAGE_JPEG)
-            .cacheControl(CacheControl.maxAge(Duration.ofDays(7)).cachePublic())
-            .eTag(etag)
+            .cacheControl(cache)
+            .eTag(finalTag)
             .header(HttpHeaders.CONTENT_LENGTH, bytes.size.toString())
             .body(bytes)
     }
+
+    /** If-None-Match may be `"abc"`, `W/"abc"`, a comma list, or `*`. */
+    private fun etagMatches(header: String, etag: String): Boolean =
+        header.split(',').any {
+            val t = it.trim().removePrefix("W/").trim('"')
+            t == "*" || t.equals(etag, ignoreCase = true)
+        }
 
     // ============================================
     // Public Key DTOs & Endpoints
@@ -410,28 +428,21 @@ class UserController(
 
         if (!changed) return ResponseEntity.ok(mapOf("status" to "NOOP"))
 
-        val newEntity = com.taptaptips.server.domain.AppUser(
+        // Update only the edited columns. This used to build a fresh AppUser
+        // and save() it, which (a) rewrote every column including the photo
+        // and (b) left out suspended / suspension_reason / suspended_at, so
+        // any profile edit silently lifted a suspension.
+        val newDisplayName = body.displayName?.trim() ?: u.displayName
+        users.updateProfileFields(
             id           = u.id,
             email        = body.email ?: u.email,
+            displayName  = newDisplayName,
             passwordHash = body.password?.let { encoder.encode(it) } ?: u.passwordHash,
-            displayName  = body.displayName?.trim() ?: u.displayName,
-            createdAt    = u.createdAt,
-            updatedAt    = java.time.Instant.now(),
-            profilePicture = u.profilePicture,
-            wantsToReceiveTips = u.wantsToReceiveTips,
-            stripeAccountId    = u.stripeAccountId,
-            stripeOnboarded    = u.stripeOnboarded,
-            stripeLastChecked  = u.stripeLastChecked,
-            bankLast4          = u.bankLast4,
-            bankName           = u.bankName,
-            stripeCustomerId       = u.stripeCustomerId,
-            defaultPaymentMethodId = u.defaultPaymentMethodId
+            now          = java.time.Instant.now()
         )
-
-        users.save(newEntity)
         if (nameCheck is DisplayNameModerator.Result.Review) {
-            nameModerator.flag(id, newEntity.displayName, nameCheck.term)
+            nameModerator.flag(id, newDisplayName, nameCheck.term)
         }
         return ResponseEntity.ok(mapOf("status" to "OK"))
     }
-}
+}

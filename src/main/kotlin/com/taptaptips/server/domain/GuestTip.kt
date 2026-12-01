@@ -21,7 +21,9 @@ import java.util.UUID
     name = "guest_tip",
     indexes = [
         Index(name = "ux_guest_tip_pi", columnList = "payment_intent_id", unique = true),
-        Index(name = "idx_guest_tip_status_created", columnList = "status,created_at")
+        Index(name = "idx_guest_tip_status_created", columnList = "status,created_at"),
+        // countFailedSince(): failed guest tips to one receiver lately (card testing).
+        Index(name = "idx_guest_tip_receiver_status_created", columnList = "receiver_id,status,created_at")
     ]
 )
 open class GuestTip(

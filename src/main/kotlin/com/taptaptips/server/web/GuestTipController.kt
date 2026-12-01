@@ -30,6 +30,7 @@ import java.util.UUID
 class GuestTipController(
     private val guest: GuestTipService,
     private val clientIp: ClientIp,
+    private val avatars: com.taptaptips.server.service.AvatarStore,
     @Value("\${stripe.publishable.key}") private val publishableKey: String
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
@@ -60,8 +61,8 @@ class GuestTipController(
 
     @GetMapping("/t/{code}/photo")
     fun photo(@PathVariable code: String): ResponseEntity<ByteArray> {
-        val bytes = guest.findReceiver(code)?.user?.profilePicture
-            ?: return ResponseEntity.notFound().build()
+        val userId = guest.receiverIdFor(code) ?: return ResponseEntity.notFound().build()
+        val bytes = avatars.bytes(userId) ?: return ResponseEntity.notFound().build()
         val type = if (bytes.size > 3 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte())
             MediaType.IMAGE_PNG else MediaType.IMAGE_JPEG
         return ResponseEntity.ok()
@@ -295,4 +296,4 @@ $body
 </body>
 </html>
 """.trimIndent()
-}
+}
