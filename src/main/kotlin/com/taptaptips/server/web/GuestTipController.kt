@@ -23,6 +23,11 @@ import java.util.UUID
  *   POST /t/{code}/intent     {amountCents} → {clientSecret}
  *   POST /t/{code}/complete   {paymentIntentId} → {status, amountCents}
  *   GET  /tiplink/me          (logged in) the receiver's own link for QR / NFC
+ *   GET  /tiplink/lookup/{code} (logged in) who a tip link belongs to, so the
+ *                             app can tip them in-app (the link opened the app)
+ *   GET  /t/{code}/return     same page; Stripe's return_url after a bank
+ *                             check. Kept off /t/{code} so App Links don't
+ *                             pull a guest who is mid-payment into the app.
  *
  * Every /t/ path must be permitAll in SecurityConfig.
  */
@@ -43,9 +48,51 @@ class GuestTipController(
         return guest.myLink(userId)
     }
 
+    /** What the app needs to tip the owner of a tip link it was opened with. */
+    data class AppTipTarget(
+        val receiverId: String,
+        /** "Vernon A." — same name the web page shows. */
+        val name: String,
+        val code: String,
+        val hasPhoto: Boolean,
+        val canTip: Boolean,
+        val isSelf: Boolean,
+        /** Why canTip is false, for the app to show. */
+        val message: String?
+    )
+
+    /**
+     * App tips go through POST /tips like any other in-app tip (saved card,
+     * signed request, held if the receiver hasn't linked a bank yet), so the
+     * guest-only limits (guest on/off switch, guest max, onboarding) don't
+     * apply here. Only suspended receivers and your own link are refused.
+     */
+    @GetMapping("/tiplink/lookup/{code}")
+    fun lookup(@PathVariable code: String): ResponseEntity<AppTipTarget> {
+        val me = UUID.fromString(SecurityContextHolder.getContext().authentication.name)
+        val r = guest.findReceiver(code) ?: return ResponseEntity.notFound().build()
+        val self = r.user.id == me
+        val reason = when {
+            self -> "This is your own tip link."
+            r.user.suspended -> "This person can't receive tips right now."
+            else -> null
+        }
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(AppTipTarget(
+                receiverId = r.user.id.toString(),
+                name = r.publicName,
+                code = r.code,
+                hasPhoto = r.user.profilePicture != null,
+                canTip = reason == null,
+                isSelf = self,
+                message = reason
+            ))
+    }
+
     // ── Public page ──────────────────────────────────────────────────────────
 
-    @GetMapping("/t/{code}", produces = [MediaType.TEXT_HTML_VALUE])
+    @GetMapping("/t/{code}", "/t/{code}/return", produces = [MediaType.TEXT_HTML_VALUE])
     fun page(@PathVariable code: String): ResponseEntity<String> {
         val r = guest.findReceiver(code)
         val html = when {
@@ -136,6 +183,8 @@ class GuestTipController(
     </div>
     <p id="err" class="err" role="alert"></p>
     <p class="note">Secure payment by Stripe. No app or account needed.<br>A small processing fee is taken from the tip.</p>
+    <a id="openApp" class="link" hidden
+       href="intent://t/$code#Intent;scheme=taptaptips;package=com.app.taptaptips;end">Have TapTapTips? Tip in the app</a>
   </section>
   <section id="done" hidden>
     <div class="check">&#10003;</div>
@@ -153,6 +202,14 @@ class GuestTipController(
   var min = +app.dataset.min, max = +app.dataset.max;
   var amount = 500, busy = false;
   var err = document.getElementById('err');
+  // Usually the app opens before this page does (App Links). This covers
+  // in-app browsers (Instagram, etc.) that don't hand links to apps.
+  (function () {
+    var ua = navigator.userAgent || '', link = document.getElementById('openApp');
+    var ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (ios) link.href = 'taptaptips://t/' + code;
+    if (ios || /Android/.test(ua)) link.hidden = false;
+  })();
   function fmt(c) { return '\u0024' + (c % 100 === 0 ? (c / 100) : (c / 100).toFixed(2)); }
   function fail(m) { busy = false; err.textContent = m || 'Something went wrong. Please try again.'; }
   function showDone(c) {
@@ -236,7 +293,7 @@ class GuestTipController(
       return r.json().then(function (d) { if (!r.ok) throw new Error(d.error); return d; });
     }).then(function (d) {
       return stripe.confirmPayment({ elements: elements, clientSecret: d.clientSecret,
-        confirmParams: { return_url: location.origin + '/t/' + code }, redirect: 'if_required' });
+        confirmParams: { return_url: location.origin + '/t/' + code + '/return' }, redirect: 'if_required' });
     }).then(function (res) {
       if (res.error) throw new Error(res.error.message);
       complete(res.paymentIntent.id);
@@ -296,4 +353,4 @@ $body
 </body>
 </html>
 """.trimIndent()
-}
+}
