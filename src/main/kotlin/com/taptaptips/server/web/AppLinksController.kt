@@ -16,7 +16,7 @@ import java.time.Duration
  *
  * They must be served from the SAME host as the tip links
  * (tip.taptaptips.com), over HTTPS, with no redirect, as application/json.
- * /.well-known/** is already permitAll in SecurityConfig and skipped by
+ * /.well-known/ is already permitAll in SecurityConfig and skipped by
  * RateLimitFilter.
  *
  * Only /t/CODE opens the app. /t/CODE/... (photo, intent, complete, return)
