@@ -184,7 +184,7 @@ class GuestTipController(
     <p id="err" class="err" role="alert"></p>
     <p class="note">Secure payment by Stripe. No app or account needed.<br>A small processing fee is taken from the tip.</p>
     <a id="openApp" class="link" hidden
-       href="intent://t/$code#Intent;scheme=taptaptips;package=com.app.taptaptips;end">Have TapTapTips? Tip in the app</a>
+       href="intent://t/$code#Intent;scheme=taptaptips;S.browser_fallback_url=https%3A%2F%2Ftip.taptaptips.com%2Fr%2F$code;end">Have TapTapTips? Tip in the app</a>
   </section>
   <section id="done" hidden>
     <div class="check">&#10003;</div>
@@ -208,6 +208,10 @@ class GuestTipController(
     var ua = navigator.userAgent || '', link = document.getElementById('openApp');
     var ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     if (ios) link.href = 'taptaptips://t/' + code;
+    // Android: no package name, so any build of the app (dev or release)
+    // can take the link. No app → the "Get TapTapTips" page on this server.
+    else link.href = 'intent://t/' + code + '#Intent;scheme=taptaptips;S.browser_fallback_url=' +
+      encodeURIComponent(location.origin + '/r/' + code) + ';end';
     if (ios || /Android/.test(ua)) link.hidden = false;
   })();
   function fmt(c) { return '\u0024' + (c % 100 === 0 ? (c / 100) : (c / 100).toFixed(2)); }
