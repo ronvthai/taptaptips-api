@@ -95,6 +95,43 @@ class RecurringTipService(
      */
     @EventListener(ApplicationReadyEvent::class)
     fun ensureSchema() {
+        // The table itself, in case Hibernate's auto-DDL doesn't create new
+        // tables on this database (same approach as refresh_token / ble_token).
+        // Matches the RecurringTip entity; a no-op if it already exists.
+        try {
+            jdbc.execute(
+                """
+                CREATE TABLE IF NOT EXISTS recurring_tip (
+                    id              uuid          PRIMARY KEY,
+                    sender_id       uuid          NOT NULL,
+                    receiver_id     uuid          NOT NULL,
+                    amount          numeric(18,2) NOT NULL,
+                    base_amount     numeric(18,2) NOT NULL,
+                    cover_fees      boolean       NOT NULL DEFAULT false,
+                    day_of_month    integer       NOT NULL,
+                    timezone        varchar(50)   NOT NULL,
+                    status          varchar(16)   NOT NULL,
+                    next_period     date          NOT NULL,
+                    next_charge_at  timestamptz   NOT NULL,
+                    failure_count   integer       NOT NULL DEFAULT 0,
+                    charge_count    integer       NOT NULL DEFAULT 0,
+                    last_charged_at timestamptz,
+                    last_result     varchar(32),
+                    paused_reason   varchar(255),
+                    device_id       uuid,
+                    created_at      timestamptz   NOT NULL,
+                    updated_at      timestamptz   NOT NULL,
+                    canceled_at     timestamptz
+                )
+                """.trimIndent()
+            )
+            jdbc.execute("CREATE INDEX IF NOT EXISTS idx_recurring_tip_due ON recurring_tip (status, next_charge_at)")
+            jdbc.execute("CREATE INDEX IF NOT EXISTS idx_recurring_tip_sender ON recurring_tip (sender_id, status)")
+            jdbc.execute("CREATE INDEX IF NOT EXISTS idx_recurring_tip_receiver ON recurring_tip (receiver_id, status)")
+            log.info("✅ recurring_tip table ready")
+        } catch (e: Exception) {
+            log.error("❌ Could not create recurring_tip table — monthly tips will fail", e)
+        }
         try {
             jdbc.execute(
                 """
