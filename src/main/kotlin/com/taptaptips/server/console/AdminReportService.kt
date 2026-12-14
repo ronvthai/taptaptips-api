@@ -24,6 +24,7 @@ import java.util.UUID
 class AdminReportService(
     private val jdbc: NamedParameterJdbcTemplate,
     private val tracker: LastActiveTracker,
+    private val tipLinks: com.taptaptips.server.service.TipLinkAccess,
     @Value("\${STRIPE_API_KEY:}") stripeKey: String,
     @Value("\${tips.guest.timezone:America/Los_Angeles}") zone: String
 ) {
@@ -62,12 +63,16 @@ class AdminReportService(
         val joinedFrom: LocalDate? = null,
         val joinedTo: LocalDate? = null,
         val sort: String = "joined",
-        val dir: String = "desc"
+        val dir: String = "desc",
+        val tipLink: String? = null      // on | off | custom
     )
 
     /** One row per user with everything the table can sort/filter on. */
     private fun baseCte(): String {
         val lastActiveCol = if (tracker.ready) "u.last_active_at" else "NULL::timestamptz"
+        // Per-account tip link switch (TipLinkAccess); NULL = follows "On for all accounts".
+        val tipLinkCol = if (tipLinks.ready) "tla.enabled" else "NULL::boolean"
+        val tipLinkJoin = if (tipLinks.ready) "LEFT JOIN tip_link_access tla ON tla.user_id = u.id" else ""
         return """
         WITH s AS (
             SELECT sender_id AS uid, count(*) AS n, COALESCE(sum(amount), 0) AS amt, max(created_at) AS last_at
@@ -93,12 +98,14 @@ class AdminReportService(
                    COALESCE(r.n, 0) AS recv_count, (COALESCE(r.amt, 0) * 100)::bigint AS recv_cents,
                    GREATEST($lastActiveCol, d.last_at, f.last_at, s.last_at, r.last_at) AS last_active,
                    (COALESCE(d.ios, false) OR COALESCE(f.ios, false)) AS has_ios,
-                   (COALESCE(d.android, false) OR COALESCE(f.android, false)) AS has_android
+                   (COALESCE(d.android, false) OR COALESCE(f.android, false)) AS has_android,
+                   $tipLinkCol AS tip_link_override
             FROM app_user u
             LEFT JOIN s ON s.uid = u.id
             LEFT JOIN r ON r.uid = u.id
             LEFT JOIN d ON d.uid = u.id
             LEFT JOIN f ON f.uid = u.id
+            $tipLinkJoin
         )
         """.trimIndent()
     }
@@ -281,6 +288,11 @@ class AdminReportService(
             "inactive30" -> { where += "(last_active IS NULL OR last_active < :act)"; p.addValue("act", Timestamp.from(now.minus(30, ChronoUnit.DAYS))) }
             "never" -> where += "last_active IS NULL"
         }
+        when (f.tipLink) {
+            "on" -> { where += "COALESCE(tip_link_override, :tlall)"; p.addValue("tlall", tipLinks.allAccounts) }
+            "off" -> { where += "NOT COALESCE(tip_link_override, :tlall)"; p.addValue("tlall", tipLinks.allAccounts) }
+            "custom" -> where += "tip_link_override IS NOT NULL"
+        }
         f.joinedFrom?.let {
             where += "created_at >= :jfrom"
             p.addValue("jfrom", Timestamp.from(it.atStartOfDay(zoneId).toInstant()))
@@ -336,7 +348,12 @@ class AdminReportService(
             "sentCount" to rs.getLong("sent_count"),
             "sentCents" to rs.getLong("sent_cents"),
             "recvCount" to rs.getLong("recv_count"),
-            "recvCents" to rs.getLong("recv_cents")
+            "recvCents" to rs.getLong("recv_cents"),
+            // Tip link: "on" / "off" when set for this account, "default" when it
+            // follows "On for all accounts"; tipLinkOn is the result.
+            "tipLink" to (rs.getObject("tip_link_override") as Boolean?)
+                .let { when (it) { true -> "on"; false -> "off"; null -> "default" } },
+            "tipLinkOn" to ((rs.getObject("tip_link_override") as Boolean?) ?: tipLinks.allAccounts)
         )
     }
 
@@ -469,9 +486,20 @@ class AdminReportService(
             }
         }.getOrDefault(emptyList())
 
+        val linkMode = tipLinks.mode(id)
         return mapOf(
             "summary" to summary,
             "profile" to profile,
+            // Tip link switch for this account (see TipLinkAccess).
+            "tipLink" to mapOf(
+                "mode" to linkMode.name,                       // DEFAULT | ON | OFF
+                "allAccounts" to tipLinks.allAccounts,         // the global switch
+                "on" to when (linkMode) {
+                    com.taptaptips.server.service.TipLinkAccess.Mode.ON -> true
+                    com.taptaptips.server.service.TipLinkAccess.Mode.OFF -> false
+                    com.taptaptips.server.service.TipLinkAccess.Mode.DEFAULT -> tipLinks.allAccounts
+                }
+            ),
             "stripeTestMode" to stripeTestMode,
             "sentByStatus" to statusBreakdown("sender_id"),
             "receivedByStatus" to statusBreakdown("receiver_id"),

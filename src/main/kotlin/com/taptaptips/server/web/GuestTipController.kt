@@ -75,6 +75,8 @@ class GuestTipController(
         val reason = when {
             self -> "This is your own tip link."
             r.user.suspended -> "This person can't receive tips right now."
+            // Admin turned this account's tip link off (TipLinkAccess).
+            !guest.linkAllowed(r.user.id) -> "${r.publicName} isn't taking tips by link right now."
             else -> null
         }
         return ResponseEntity.ok()

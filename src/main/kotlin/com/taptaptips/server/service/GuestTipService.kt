@@ -64,6 +64,7 @@ class GuestTipService(
     private val fcmTokens: FcmTokenRepository,
     private val stripe: StripePaymentService,
     private val settings: RuntimeSettings,
+    private val access: TipLinkAccess,
     @Value("\${tips.guest.baseUrl:https://tip.taptaptips.com}") private val baseUrl: String,
     @Value("\${tips.guest.timezone:America/Los_Angeles}") private val timezone: String
 ) {
@@ -111,10 +112,16 @@ class GuestTipService(
         return Receiver(user, code)
     }
 
+    /** Whether this account's tip link is switched on (TipLinkAccess). */
+    fun linkAllowed(userId: UUID): Boolean = access.allowed(userId)
+
     /** Why this receiver can't take tips right now, or null if they can. */
     fun unavailableReason(r: Receiver): String? = when {
         !enabled -> "Tipping by link isn't available right now."
         r.user.suspended -> "This person can't receive tips right now."
+        // Turned off for this account (or not turned on, when the admin's
+        // "On for all accounts" is off). See TipLinkAccess.
+        !access.allowed(r.user.id) -> "${r.publicName} isn't taking tips by link right now."
         // Same rule as the app's QR icon: a Stripe account that finished onboarding.
         // (wantsToReceiveTips is only set at sign-up, so it's not checked here.)
         r.user.stripeAccountId.isNullOrBlank() || !r.user.stripeOnboarded ->
@@ -129,8 +136,14 @@ class GuestTipService(
         val user = users.findById(userId).orElseThrow()
         val code = referrals.codeFor(userId)
         val reason = unavailableReason(Receiver(user, code))
-        return MyLink(ready = reason == null, code = code, url = linkFor(code),
-            message = reason?.let { "Finish setting up direct deposit to start receiving tips by link." })
+        val message = when {
+            reason == null -> null
+            !enabled -> "Tipping by link isn't available right now."
+            user.suspended -> "Your account can't receive tips right now."
+            !access.allowed(userId) -> "Tip links aren't turned on for your account yet."
+            else -> "Finish setting up direct deposit to start receiving tips by link."
+        }
+        return MyLink(ready = reason == null, code = code, url = linkFor(code), message = message)
     }
 
     // ── Payment ──────────────────────────────────────────────────────────────

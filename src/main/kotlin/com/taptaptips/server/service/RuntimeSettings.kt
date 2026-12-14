@@ -62,6 +62,7 @@ class RuntimeSettings(
         const val REFERRAL_MIN_TIP_CENTS = "referral.minTipCents"
         const val REFERRAL_APP_STORE_URL = "referral.appStoreUrl"
         const val GUEST_ENABLED = "tips.guest.enabled"
+        const val GUEST_ALL_ACCOUNTS = "tips.guest.allAccounts"
         const val GUEST_MIN_CENTS = "tips.guest.minCents"
         const val GUEST_MAX_CENTS = "tips.guest.maxCents"
         const val GUEST_PER_IP = "tips.guest.perIpPer10Min"
@@ -90,7 +91,12 @@ class RuntimeSettings(
                 "Used by the iPhone button on the invite page.", "https://apps.apple.com/app/id6764665388"),
 
             Def(GUEST_ENABLED, Type.BOOL, "Tip by link (no app)", "Tip by link on",
-                "Off: tip pages (QR / NFC / link) say tipping isn't available right now.", "true"),
+                "Master switch. Off: every tip page (QR / NFC / link) says tipping isn't available " +
+                    "right now, whatever the settings below.", "true"),
+            Def(GUEST_ALL_ACCOUNTS, Type.BOOL, "Tip by link (no app)", "On for all accounts",
+                "On: every account's tip link works. Off: only accounts you turn on one by one " +
+                    "(Users → open a user → Tip link). A per-account On or Off always wins over this.",
+                "true"),
             Def(GUEST_MIN_CENTS, Type.CENTS, "Tip by link (no app)", "Minimum tip",
                 "Smallest tip allowed on the tip page.", "100", 50, 10_000),
             Def(GUEST_MAX_CENTS, Type.CENTS, "Tip by link (no app)", "Maximum tip",

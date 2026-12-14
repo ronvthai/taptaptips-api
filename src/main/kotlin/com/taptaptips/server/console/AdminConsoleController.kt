@@ -1,5 +1,6 @@
 package com.taptaptips.server.console
 
+import com.taptaptips.server.service.TipLinkAccess
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.core.io.ClassPathResource
 import org.springframework.http.CacheControl
@@ -43,9 +44,12 @@ import java.util.UUID
 @RestController
 class AdminConsoleController(
     private val auth: AdminConsoleAuth,
-    private val reports: AdminReportService
+    private val reports: AdminReportService,
+    private val tipLinks: com.taptaptips.server.service.TipLinkAccess,
+    private val clientIpResolver: com.taptaptips.server.security.ClientIp
 ) {
     data class LoginRequest(val password: String? = null)
+    data class TipLinkRequest(val mode: String? = null)
 
     // ── Page + assets ────────────────────────────────────────────────────────
 
@@ -117,12 +121,14 @@ class AdminConsoleController(
         @RequestParam(required = false) active: String?,
         @RequestParam(required = false) joinedFrom: String?,
         @RequestParam(required = false) joinedTo: String?,
+        @RequestParam(required = false) tipLink: String?,
         @RequestParam(defaultValue = "joined") sort: String,
         @RequestParam(defaultValue = "desc") dir: String,
         @RequestParam(defaultValue = "0") page: Int,
         @RequestParam(defaultValue = "50") size: Int
     ): ResponseEntity<Any> = guarded(req) {
         val f = filter(q, bank, card, receiver, suspended, platform, active, joinedFrom, joinedTo, sort, dir)
+            .copy(tipLink = tipLink?.takeIf { it in setOf("on", "off", "custom") })
         val result = reports.users(f, page, size)
         mapOf("total" to result.total, "page" to page, "size" to size.coerceIn(1, AdminReportService.MAX_PAGE_SIZE), "rows" to result.rows)
     }
@@ -175,6 +181,42 @@ class AdminConsoleController(
             ?: return noStore(HttpStatus.BAD_REQUEST).body(mapOf("error" to "Bad user id"))
         val detail = reports.user(uid) ?: return noStore(HttpStatus.NOT_FOUND).body(mapOf("error" to "User not found"))
         return noStore(HttpStatus.OK).body(detail)
+    }
+
+    /**
+     * Turn one account's tip link on / off, or back to following
+     * "On for all accounts". Body: {"mode": "ON" | "OFF" | "DEFAULT"}.
+     */
+    @PostMapping("/console/api/users/{id}/tip-link")
+    fun setTipLink(
+        req: HttpServletRequest,
+        @PathVariable id: String,
+        @RequestBody(required = false) body: TipLinkRequest?
+    ): ResponseEntity<Any> {
+        if (!auth.isAuthorized(req)) return unauthorized()
+        val uid = runCatching { UUID.fromString(id) }.getOrNull()
+            ?: return noStore(HttpStatus.BAD_REQUEST).body(mapOf("error" to "Bad user id"))
+        val mode = runCatching { TipLinkAccess.Mode.valueOf(body?.mode?.uppercase() ?: "") }.getOrNull()
+            ?: return noStore(HttpStatus.BAD_REQUEST).body(mapOf("error" to "mode must be ON, OFF or DEFAULT"))
+        if (reports.user(uid) == null) return noStore(HttpStatus.NOT_FOUND).body(mapOf("error" to "User not found"))
+        tipLinks.set(uid, mode, "console@" + clientIpResolver.of(req))
+        return noStore(HttpStatus.OK).body(mapOf(
+            "mode" to mode.name,
+            "allAccounts" to tipLinks.allAccounts,
+            "on" to tipLinks.allowed(uid)
+        ))
+    }
+
+    /** Global picture for the Settings page: the switch + how many accounts are set one by one. */
+    @GetMapping("/console/api/tip-link")
+    fun tipLinkSummary(req: HttpServletRequest): ResponseEntity<Any> = guarded(req) {
+        mapOf("allAccounts" to tipLinks.allAccounts, "counts" to tipLinks.counts())
+    }
+
+    /** Put every account back to following "On for all accounts". */
+    @PostMapping("/console/api/tip-link/reset")
+    fun resetTipLinks(req: HttpServletRequest): ResponseEntity<Any> = guarded(req) {
+        mapOf("cleared" to tipLinks.resetAll("console@" + clientIpResolver.of(req)))
     }
 
     @GetMapping("/console/api/users/{id}/avatar")

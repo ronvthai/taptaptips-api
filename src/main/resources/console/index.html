@@ -102,6 +102,12 @@
           <option value="inactive30">Inactive 30+ days</option>
           <option value="never">No activity recorded</option>
         </select>
+        <select id="f-tiplink" aria-label="Tip link">
+          <option value="">Tip link: any</option>
+          <option value="on">Tip link on</option>
+          <option value="off">Tip link off</option>
+          <option value="custom">Tip link set one by one</option>
+        </select>
         <select id="f-suspended" aria-label="Suspended">
           <option value="">Suspended: any</option>
           <option value="yes">Suspended</option>
@@ -132,6 +138,7 @@
               <th data-sort="lastActive">Last active</th>
               <th data-sort="bank">Bank</th>
               <th data-sort="card">Card</th>
+              <th title="Whether this account's tip link (QR / NFC / web link) works">Tip link</th>
               <th>Platform</th>
               <th data-sort="sentCount" class="num">Sent</th>
               <th data-sort="sentAmount" class="num">Sent $</th>

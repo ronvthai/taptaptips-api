@@ -327,7 +327,7 @@
 
   // ── Users table ───────────────────────────────────────────────────────────
   const FILTER_IDS = { q: "f-q", bank: "f-bank", card: "f-card", receiver: "f-receiver", platform: "f-platform",
-    active: "f-active", suspended: "f-suspended", joinedFrom: "f-from", joinedTo: "f-to" };
+    active: "f-active", suspended: "f-suspended", tipLink: "f-tiplink", joinedFrom: "f-from", joinedTo: "f-to" };
   const state = { sort: "joined", dir: "desc", page: 0, size: 50 };
   let pendingFilters = null;
   let usersReq = 0;
@@ -373,6 +373,17 @@
     if (b === "started") return el("span", { class: "badge warn", text: long ? "Bank setup started" : "Started" });
     return el("span", { class: "badge", text: long ? "No bank" : "None" });
   }
+  // Tip link: coloured when set for this account, grey when it follows
+  // "On for all accounts".
+  function tipLinkBadge(r) {
+    const custom = r.tipLink === "on" || r.tipLink === "off";
+    const on = r.tipLinkOn === true;
+    return el("span", {
+      class: "badge " + (custom ? (on ? "good" : "bad") : ""),
+      text: on ? "On" : "Off",
+      title: custom ? "Set for this account" : "Follows “On for all accounts”"
+    });
+  }
   function platformText(list) {
     if (!list || !list.length) return "—";
     return list.map((p) => (p === "ios" ? "iPhone" : "Android")).join(", ");
@@ -387,7 +398,7 @@
     $("prev-btn").disabled = data.page <= 0;
     $("next-btn").disabled = to >= data.total;
     if (!data.rows.length) {
-      body.append(el("tr", null, el("td", { colspan: "11", class: "empty", text: "No users match these filters." })));
+      body.append(el("tr", null, el("td", { colspan: "12", class: "empty", text: "No users match these filters." })));
       return;
     }
     for (const r of data.rows) {
@@ -399,6 +410,7 @@
         el("td", { text: ago(r.lastActive), title: dateTime(r.lastActive) }),
         el("td", null, bankBadge(r.bank)),
         el("td", { text: r.card ? "Yes" : "—" }),
+        el("td", null, tipLinkBadge(r)),
         el("td", { text: platformText(r.platforms) }),
         el("td", { class: "num", text: num(r.sentCount) }),
         el("td", { class: "num", text: usd(r.sentCents) }),
@@ -517,6 +529,7 @@
           s.platforms.map((x) => el("span", { class: "badge", text: x === "ios" ? "iPhone" : "Android" }))))));
 
     host.append(adminActions(s));
+    if (d.tipLink) host.append(tipLinkPanel(s, d.tipLink));
 
     host.append(el("div", { class: "cards" },
       card("Tips sent", usd(s.sentCents), num(s.sentCount) + " completed"),
@@ -720,6 +733,7 @@
       meta.append(el("span", { text: "Using default" }));
     }
     row.append(meta, msg);
+    if (s.key === "tips.guest.allAccounts") row.append(tipLinkSettingExtra());
     return row;
   }
 
@@ -839,6 +853,85 @@
     }
     msg.classList.add("admin-msg");
     box.append(msg);
+    return box;
+  }
+
+  // ── Tip link (per account) ────────────────────────────────────────────────
+  // Follow global = whatever "On for all accounts" says (Settings).
+  // On / Off = this account only; wins over the global switch.
+  function tipLinkPanel(s, t) {
+    const msg = el("p", { class: "msg", role: "status" });
+    const status = el("p", { class: "tiplink-status" });
+    const help = el("p", { class: "muted small" });
+    const seg = el("div", { class: "seg tiplink", role: "group", "aria-label": "Tip link for this account" });
+    const modes = [["DEFAULT", "Follow global"], ["ON", "On"], ["OFF", "Off"]];
+    const buttons = {};
+
+    function show(state) {
+      status.className = "tiplink-status " + (state.on ? "on" : "off");
+      status.textContent = state.on ? "Their tip link works." : "Their tip link is off.";
+      const global = "“On for all accounts” is " + (state.allAccounts ? "on" : "off") + ".";
+      help.textContent = state.mode === "DEFAULT"
+        ? "Following the global switch: " + global + " Change it on the Settings page."
+        : "Set for this account only, whatever the global switch says (" + global + ")";
+      modes.forEach(([m]) => buttons[m].classList.toggle("on", m === state.mode));
+    }
+
+    modes.forEach(([mode, label]) => {
+      const b = el("button", { type: "button", text: label });
+      b.addEventListener("click", async () => {
+        if (b.classList.contains("on")) return;
+        if (mode === "OFF" && !confirm("Turn off the tip link for " + (s.displayName || s.email || "this user") +
+          "? Their QR code, NFC tag and web link will stop taking tips.")) return;
+        Object.values(buttons).forEach((x) => { x.disabled = true; });
+        showMsg(msg, "Saving…");
+        try {
+          show(await postJson("/console/api/users/" + encodeURIComponent(s.id) + "/tip-link", { mode }));
+          showMsg(msg, "");
+          toast("Saved");
+        } catch (e) {
+          if (e.message !== "unauthorized") showMsg(msg, e.message, "err");
+        } finally {
+          Object.values(buttons).forEach((x) => { x.disabled = false; });
+        }
+      });
+      buttons[mode] = b;
+      seg.append(b);
+    });
+
+    show(t);
+    return el("div", { class: "panel" },
+      el("h3", { text: "Tip link (QR / NFC / web link)" }), status, seg, help, msg);
+  }
+
+  // Under "On for all accounts" on the Settings page: how many accounts are
+  // set one by one, and a button to put them all back to Follow global.
+  function tipLinkSettingExtra() {
+    const box = el("div", { class: "setting-extra" }, "Loading accounts set one by one…");
+    getJson("/console/api/tip-link").then((t) => {
+      clear(box);
+      const on = (t.counts && t.counts.on) || 0, off = (t.counts && t.counts.off) || 0;
+      box.append(el("span", { text: (on + off)
+        ? "Set one by one: " + num(on) + " on, " + num(off) + " off."
+        : "No accounts are set one by one." }));
+      if (on) box.append(el("a", { href: "#/users", text: "Show them", onclick: (e) => {
+        e.preventDefault(); goUsers({ tipLink: "custom" });
+      } }));
+      if (on + off) {
+        box.append(el("button", { type: "button", class: "ghost small-btn", text: "Reset everyone to Follow global",
+          onclick: async () => {
+            if (!confirm("Put all " + (on + off) + " accounts back to following “On for all accounts”?")) return;
+            try {
+              const r = await postJson("/console/api/tip-link/reset", {});
+              toast("Reset " + num(r.cleared) + " accounts");
+              box.replaceWith(tipLinkSettingExtra());
+            } catch (e) { if (e.message !== "unauthorized") toast(e.message); }
+          } }));
+      }
+    }).catch((e) => {
+      clear(box);
+      if (e.message !== "unauthorized") box.append(el("span", { text: e.message }));
+    });
     return box;
   }
 
