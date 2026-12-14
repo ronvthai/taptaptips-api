@@ -118,6 +118,54 @@ class FcmNotificationService(
         return successCount > 0
     }
 
+    /**
+     * A plain notification with a title, body and data payload, to every
+     * active device of [userId]. Used for monthly-tip notices to the SENDER
+     * ("Your monthly tip to … was sent", "… is paused"). data["type"] tells
+     * the apps what to open when it's tapped.
+     */
+    @Transactional
+    fun sendSimple(userId: UUID, title: String, body: String, data: Map<String, String>): Boolean {
+        val tokens = fcmTokenRepository.findByUser_IdAndIsActiveTrue(userId)
+        if (tokens.isEmpty()) return false
+        var sent = 0
+        tokens.forEach { fcmToken ->
+            try {
+                val message = Message.builder()
+                    .setToken(fcmToken.token)
+                    .setNotification(Notification.builder().setTitle(title).setBody(body).build())
+                    .putAllData(data)
+                    .setAndroidConfig(
+                        AndroidConfig.builder()
+                            .setPriority(AndroidConfig.Priority.HIGH)
+                            .setNotification(
+                                AndroidNotification.builder()
+                                    .setSound("default")
+                                    .setChannelId("tip_notifications")
+                                    .build()
+                            )
+                            .build()
+                    )
+                    .setApnsConfig(ApnsConfig.builder().setAps(Aps.builder().setSound("default").build()).build())
+                    .build()
+                FirebaseMessaging.getInstance().send(message)
+                fcmToken.lastUsed = Instant.now()
+                fcmTokenRepository.save(fcmToken)
+                sent++
+            } catch (e: FirebaseMessagingException) {
+                if (e.messagingErrorCode == MessagingErrorCode.INVALID_ARGUMENT ||
+                    e.messagingErrorCode == MessagingErrorCode.UNREGISTERED) {
+                    fcmTokenRepository.deactivateToken(fcmToken.token)
+                } else {
+                    logger.error("❌ FCM error for token ${fcmToken.id}: ${e.message}")
+                }
+            } catch (e: Exception) {
+                logger.error("❌ Unexpected error sending FCM", e)
+            }
+        }
+        return sent > 0
+    }
+
     fun sendTestNotification(userId: UUID, message: String): Boolean {
         val tokens = fcmTokenRepository.findByUser_IdAndIsActiveTrue(userId)
         if (tokens.isEmpty()) {

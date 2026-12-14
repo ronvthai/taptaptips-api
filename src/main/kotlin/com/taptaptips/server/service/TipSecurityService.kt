@@ -41,7 +41,12 @@ class TipSecurityService(
     
     object AlreadyProcessed : RuntimeException()
 
-    fun verifyRequest(req: CreateTipRequest, authUserId: UUID): VerifiedInput {
+    /**
+     * @param canonicalSuffix appended to the signed message. "" for a normal
+     *   tip; "|MONTHLY" when setting up a monthly tip (RecurringTipController),
+     *   so a signed one-time tip can't be replayed as a monthly one.
+     */
+    fun verifyRequest(req: CreateTipRequest, authUserId: UUID, canonicalSuffix: String = ""): VerifiedInput {
         log.debug("=== Verifying tip request ===")
         log.debug("Sender: ${req.senderId}")
         log.debug("Receiver: ${req.receiverId}")
@@ -119,7 +124,7 @@ class TipSecurityService(
 
         // Canonical message with normalized amount
         val amt = req.amount.stripTrailingZeros().toPlainString()
-        val canonical = "${req.senderId}|${req.receiverId}|$amt|${req.nonce}|${req.timestamp}"
+        val canonical = "${req.senderId}|${req.receiverId}|$amt|${req.nonce}|${req.timestamp}$canonicalSuffix"
         val msg = canonical.toByteArray(StandardCharsets.UTF_8)
 
         log.debug("Canonical message: $canonical")
