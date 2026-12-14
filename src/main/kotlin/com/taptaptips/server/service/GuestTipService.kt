@@ -65,6 +65,7 @@ class GuestTipService(
     private val stripe: StripePaymentService,
     private val settings: RuntimeSettings,
     private val access: TipLinkAccess,
+    private val declineAlerts: DeclineAlertService,
     @Value("\${tips.guest.baseUrl:https://tip.taptaptips.com}") private val baseUrl: String,
     @Value("\${tips.guest.timezone:America/Los_Angeles}") private val timezone: String
 ) {
@@ -259,6 +260,7 @@ class GuestTipService(
         if (!canceled) return
 
         guestTips.claim(paymentIntentId, "FAILED", Instant.now())
+        declineAlerts.onDecline(g.receiverId, null)   // email me if declines pile up (DeclineAlertService)
         val fails = guestTips.countFailedSince(g.receiverId, Instant.now().minus(Duration.ofHours(1)))
         log.warn("❌ Guest tip $paymentIntentId failed (${reason ?: "no reason"}) → receiver ${g.receiverId}, " +
             "$fails failed in the last hour")

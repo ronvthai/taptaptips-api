@@ -40,6 +40,7 @@ class TipChargeService(
     private val stripeService: StripePaymentService,
     private val heldTipService: HeldTipService,
     private val heldTips: HeldTipRepository,
+    private val declineAlerts: DeclineAlertService,
     txManager: PlatformTransactionManager
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
@@ -122,6 +123,7 @@ class TipChargeService(
         } catch (e: Exception) {
             log.error("❌ Stripe PaymentIntent failed for tip $tipId: ${e.message}")
             tips.markFailedIfPending(tipId, null, e.message?.take(255), Instant.now())
+            declineAlerts.onDecline(v.receiverId, v.senderId)
             return TipResult("PAYMENT_FAILED")
         }
 
@@ -141,6 +143,7 @@ class TipChargeService(
                 // Declined without an exception (rare). Never report it as sent.
                 val reason = paymentIntent.lastPaymentError?.message ?: "Payment ${paymentIntent.status}"
                 tips.markFailedIfPending(tipId, paymentIntent.id, reason.take(255), now)
+                declineAlerts.onDecline(v.receiverId, v.senderId)
                 TipResult("PAYMENT_FAILED")
             }
             else -> {
@@ -226,6 +229,7 @@ class TipChargeService(
             log.error("❌ Held-tip PaymentIntent failed for tip ${reserved.tipId}: ${e.message}")
             val now = Instant.now()
             tips.markFailedIfPending(reserved.tipId, null, e.message?.take(255), now)
+            declineAlerts.onDecline(v.receiverId, v.senderId)
             heldTips.markFailedIfAwaiting(reserved.heldId, e.message?.take(1000), now)
             return TipResult("PAYMENT_FAILED")
         }
@@ -235,6 +239,7 @@ class TipChargeService(
         if (paymentIntent.status == "requires_payment_method" || paymentIntent.status == "canceled") {
             val reason = paymentIntent.lastPaymentError?.message ?: "Payment ${paymentIntent.status}"
             tips.markFailedIfPending(reserved.tipId, paymentIntent.id, reason.take(255), now)
+            declineAlerts.onDecline(v.receiverId, v.senderId)
             heldTips.markFailedIfAwaiting(reserved.heldId, reason.take(1000), now)
             return TipResult("PAYMENT_FAILED")
         }

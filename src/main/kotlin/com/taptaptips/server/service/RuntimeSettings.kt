@@ -73,6 +73,8 @@ class RuntimeSettings(
         const val GUEST_NEW_RECEIVER_MAX_CENTS = "tips.guest.newReceiverMaxCents"
         const val FRAUD_SUSPEND_ON_IP_MATCH = "fraud.suspendOnBannedIp"
         const val FRAUD_SHARED_BANK_ALERT = "fraud.sharedBankAlertUsers"
+        const val DECLINE_ALERT_COUNT = "alerts.declineCount"
+        const val DECLINE_ALERT_MINUTES = "alerts.declineWindowMinutes"
 
         val DEFS: List<Def> = listOf(
             Def(REFERRAL_ENABLED, Type.BOOL, "Referral program", "Referral program on",
@@ -129,7 +131,15 @@ class RuntimeSettings(
             Def(FRAUD_SHARED_BANK_ALERT, Type.NUMBER, "Fraud protection", "Alert when one bank account is shared by",
                 "Sends an alert (blocks nothing) when this many TapTapTips accounts use the same payout " +
                     "bank account. Families share; more than a few can mean one person with fake accounts. " +
-                    "0 turns it off.", "3", 0, 100)
+                    "0 turns it off.", "3", 0, 100),
+
+            Def(DECLINE_ALERT_COUNT, Type.NUMBER, "Alerts", "Decline alert: declines",
+                "Email me (APP_ALERT_EMAIL) when this many tips to one account, or from one account's " +
+                    "card, are declined within the window below. App and web-link tips both count. " +
+                    "At most one email per account per window. 0 turns it off.", "3", 0, 100),
+            Def(DECLINE_ALERT_MINUTES, Type.NUMBER, "Alerts", "Decline alert: window (minutes)",
+                "How far back to count declines, and how long to wait before emailing about the same " +
+                    "account again.", "60", 5, 1440)
         )
 
         private val BY_KEY = DEFS.associateBy { it.key }

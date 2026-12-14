@@ -30,6 +30,7 @@ class StripeWebhookController(
     private val referralService: ReferralService,
     private val guestTipService: GuestTipService,
     private val fraudGuard: FraudGuardService,
+    private val declineAlerts: com.taptaptips.server.service.DeclineAlertService,
 
     @Value("\${stripe.webhook.secret}")
     private val webhookSecret: String,
@@ -341,6 +342,7 @@ class StripeWebhookController(
                 tip.updatedAt = Instant.now()
                 tipRepository.save(tip)
                 heldTipService.onPaymentFailed(tip, tip.failureReason)
+                declineAlerts.onDecline(tip.receiver?.id, tip.sender?.id)   // email me if declines pile up
                 logger.info("✅ Marked tip ${tip.id} as FAILED")
             } else {
                 logger.warn("⚠️ Could not find tip for nonce: $tipNonce (likely fixture/test)")
