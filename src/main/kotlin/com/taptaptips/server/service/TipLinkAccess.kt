@@ -36,8 +36,8 @@ class TipLinkAccess(
     enum class Mode { DEFAULT, ON, OFF }
 
     /** True once the table exists. The admin Users list only joins it then. */
-    @Volatile var ready: Boolean = false
-        private set
+    @Volatile private var tableReady = false
+    val ready: Boolean get() = tableReady
 
     @EventListener(ApplicationReadyEvent::class)
     fun ensureSchema() {
@@ -52,7 +52,7 @@ class TipLinkAccess(
                 )
                 """.trimIndent()
             )
-            ready = true
+            tableReady = true
             log.info("✅ tip_link_access table ready")
         } catch (e: Exception) {
             log.error("❌ Could not create tip_link_access — per-account tip link switches won't work", e)
