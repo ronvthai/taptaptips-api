@@ -66,7 +66,9 @@ class RecurringTipService(
     @Value("\${tips.recurring.maxAttempts:3}") private val maxAttempts: Int,
     @Value("\${tips.recurring.retryAfterHours:24}") private val retryAfterHours: Long,
     @Value("\${tips.recurring.chargeHourLocal:10}") private val chargeHourLocal: Int,
-    @Value("\${tips.recurring.batchSize:50}") private val batchSize: Int
+    @Value("\${tips.recurring.batchSize:50}") private val batchSize: Int,
+    /** How far ahead a sender may set the first charge ("start on a date"). */
+    @Value("\${tips.recurring.maxStartDays:60}") private val maxStartDays: Long
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -151,10 +153,28 @@ class RecurringTipService(
 
     data class Outcome(val status: String, val recurring: RecurringTipDto? = null)
 
-    fun create(req: CreateTipRequest, authUserId: UUID, baseAmount: BigDecimal?, coverFees: Boolean): Outcome {
+    fun create(
+        req: CreateTipRequest,
+        authUserId: UUID,
+        baseAmount: BigDecimal?,
+        coverFees: Boolean,
+        startDate: String? = null
+    ): Outcome {
         if (!enabled) return Outcome("MONTHLY_UNAVAILABLE")
 
-        val v = try { security.verifyRequest(req, authUserId, "|MONTHLY") }
+        val zone = zoneOrUtc(req.timezone)
+        val today = LocalDate.now(zone)
+
+        // A start date is part of what the device signed, so it can't be
+        // changed in transit. Checked before the nonce is spent.
+        val start: LocalDate? = startDate?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            try { LocalDate.parse(it) } catch (e: Exception) { return Outcome("BAD_START_DATE") }
+        }
+        if (start != null && (start.isBefore(today) || start.isAfter(today.plusDays(maxStartDays))))
+            return Outcome("BAD_START_DATE")
+        val suffix = if (startDate.isNullOrBlank()) "|MONTHLY" else "|MONTHLY|${startDate.trim()}"
+
+        val v = try { security.verifyRequest(req, authUserId, suffix) }
                 catch (e: TipSecurityService.AlreadyProcessed) { return Outcome("DUPLICATE") }
 
         if (recurring.existsBySenderIdAndReceiverIdAndStatusIn(v.senderId, v.receiverId, OPEN))
@@ -162,8 +182,9 @@ class RecurringTipService(
         if (recurring.countBySenderIdAndStatusIn(v.senderId, OPEN) >= maxPerSender)
             return Outcome("MONTHLY_LIMIT")
 
-        val zone = zoneOrUtc(req.timezone)
-        val today = LocalDate.now(zone)
+        // Start later: nothing is charged now. The scheduler sends the first
+        // tip on the start date, exactly like any later month.
+        if (start != null && start.isAfter(today)) return schedule(v, zone, start, baseAmount, coverFees)
         val day = minOf(today.dayOfMonth, 28)
         val nextPeriod = nextOccurrenceAfter(today, day)
         val now = Instant.now()
@@ -213,6 +234,51 @@ class RecurringTipService(
         val saved = recurring.save(row)
         log.info("🔁 Monthly tip ${saved.id}: ${v.senderId} → ${v.receiverId} ${v.amount} on day $day (first: ${first.status})")
         return Outcome(first.status, toDto(saved))
+    }
+
+    /**
+     * A monthly tip whose first charge is on [start] (a future date). The
+     * card and the receiver are checked now so the sender hears about a
+     * problem today, not on the start date. Later months fall on the same
+     * day, capped at the 28th (a start on the 30th → the 28th after that).
+     */
+    private fun schedule(
+        v: TipSecurityService.VerifiedInput,
+        zone: ZoneId,
+        start: LocalDate,
+        baseAmount: BigDecimal?,
+        coverFees: Boolean
+    ): Outcome {
+        val sender = users.findById(v.senderId).orElse(null) ?: return Outcome("SENDER_NOT_SETUP")
+        if (sender.stripeCustomerId == null) return Outcome("SENDER_NOT_SETUP")
+        if (sender.defaultPaymentMethodId == null) return Outcome("NO_PAYMENT_METHOD")
+        val receiver = users.findById(v.receiverId).orElse(null)
+        if (receiver == null || receiver.suspended) return Outcome("RECEIVER_UNAVAILABLE")
+
+        val now = Instant.now()
+        val row = try {
+            recurring.saveAndFlush(
+                RecurringTip(
+                    senderId     = v.senderId,
+                    receiverId   = v.receiverId,
+                    amount       = v.amount,
+                    baseAmount   = (baseAmount?.takeIf { it > BigDecimal.ZERO && it <= v.amount } ?: v.amount)
+                                       .setScale(2, RoundingMode.HALF_UP),
+                    coverFees    = coverFees,
+                    dayOfMonth   = minOf(start.dayOfMonth, 28),
+                    timezone     = zone.id,
+                    nextPeriod   = start,
+                    nextChargeAt = chargeAt(start, zone),
+                    deviceId     = v.verifiedDeviceId,
+                    createdAt    = now,
+                    updatedAt    = now
+                )
+            )
+        } catch (e: DataIntegrityViolationException) {
+            return Outcome("ALREADY_MONTHLY")
+        }
+        log.info("🔁 Monthly tip ${row.id}: ${v.senderId} → ${v.receiverId} ${v.amount}, first on $start (scheduled)")
+        return Outcome("SCHEDULED", toDto(row))
     }
 
     fun listForSender(senderId: UUID): List<RecurringTipDto> =
@@ -473,4 +539,4 @@ data class RecurringTipDto(
     val pausedReason: String?,
     val chargeCount: Int,
     val createdAt: String
-)
+)
