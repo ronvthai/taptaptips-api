@@ -319,6 +319,71 @@ class RecurringTipService(
         return Outcome("RESUMED", toDto(recurring.save(r)))
     }
 
+    /**
+     * Change the monthly amount, "cover the fees" and the day of the month.
+     * Nothing is charged. The new amount is signed by the sender's device,
+     * like the setup ("|MONTHLY_EDIT|<id>|<day>").
+     *
+     * The next tip moves to the new day in the same month it was due
+     * (or the month after, if that day has already passed), so a month is
+     * never charged twice or skipped by an edit.
+     *
+     * Refused with CHARGING_NOW while this month's tip is due or being
+     * retried: the scheduler is about to save the row, and that would undo
+     * the edit.
+     */
+    fun edit(
+        id: UUID,
+        senderId: UUID,
+        req: CreateTipRequest,
+        baseAmount: BigDecimal?,
+        coverFees: Boolean,
+        dayOfMonth: Int
+    ): Outcome {
+        if (dayOfMonth !in 1..28) return Outcome("BAD_DAY")
+        val r = recurring.findByIdAndSenderId(id, senderId) ?: return Outcome("NOT_FOUND")
+        if (r.status != ACTIVE && r.status != PAUSED) return Outcome("NOT_FOUND")
+        if (req.receiverId != r.receiverId) return Outcome("NOT_FOUND")
+
+        val v = try { security.verifyRequest(req, senderId, "|MONTHLY_EDIT|$id|$dayOfMonth") }
+                catch (e: TipSecurityService.AlreadyProcessed) { return Outcome("DUPLICATE") }
+
+        val zone = zoneOrUtc(r.timezone)
+        val now = Instant.now()
+        if (r.status == ACTIVE && !chargeAt(r.nextPeriod, zone).isAfter(now))
+            return Outcome("CHARGING_NOW", toDto(r))
+
+        var next = r.nextPeriod.withDayOfMonth(dayOfMonth)
+        if (!chargeAt(next, zone).isAfter(now)) next = next.plusMonths(1).withDayOfMonth(dayOfMonth)
+        val base = (baseAmount?.takeIf { it > BigDecimal.ZERO && it <= v.amount } ?: v.amount)
+            .setScale(2, RoundingMode.HALF_UP)
+
+        // Only if the scheduler hasn't touched the row since we read it.
+        val n = jdbc.update(
+            """
+            UPDATE recurring_tip
+               SET amount = ?, base_amount = ?, cover_fees = ?, day_of_month = ?,
+                   next_period = ?, next_charge_at = ?, updated_at = ?
+             WHERE id = ? AND sender_id = ? AND status IN ('ACTIVE','PAUSED')
+               AND next_charge_at = ?
+            """.trimIndent(),
+            v.amount.setScale(2, RoundingMode.HALF_UP), base, coverFees, dayOfMonth,
+            java.sql.Date.valueOf(next), java.sql.Timestamp.from(chargeAt(next, zone)),
+            java.sql.Timestamp.from(now), id, senderId, java.sql.Timestamp.from(r.nextChargeAt)
+        )
+        if (n != 1) return Outcome("CHARGING_NOW", toDto(r))
+        log.info("✏️ Monthly tip $id edited: ${v.amount} on day $dayOfMonth, next $next")
+        // Built from the new values: [r] may be cached for this request and
+        // wouldn't show the UPDATE above.
+        return Outcome("UPDATED", toDto(r).copy(
+            amount         = v.amount.setScale(2, RoundingMode.HALF_UP),
+            baseAmount     = base,
+            coverFees      = coverFees,
+            dayOfMonth     = dayOfMonth,
+            nextChargeDate = if (r.status == ACTIVE) next.toString() else null
+        ))
+    }
+
     private fun result(n: Int, id: UUID, senderId: UUID): Outcome {
         val r = recurring.findByIdAndSenderId(id, senderId) ?: return Outcome("NOT_FOUND")
         return Outcome(if (n == 1) r.status.name else "NO_CHANGE", toDto(r))

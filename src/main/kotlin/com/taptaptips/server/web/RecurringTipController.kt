@@ -20,6 +20,12 @@ import java.util.UUID
  *   POST /tips/recurring/{id}/pause     → {status, recurring}
  *   POST /tips/recurring/{id}/resume    → {status, recurring}
  *   POST /tips/recurring/{id}/cancel    → {status}
+ *   POST /tips/recurring/{id}/edit      {tip, baseAmount, coverFees, dayOfMonth} → {status, recurring}
+ *        Change the amount, "cover the fees" and the day of the month.
+ *        tip = a signed CreateTipRequest for the NEW monthly amount, to the
+ *        same receiver, whose signed message ends in
+ *        "|MONTHLY_EDIT|<id>|<dayOfMonth>". Nothing is charged.
+ *        status: UPDATED | NOT_FOUND | BAD_DAY | CHARGING_NOW | DUPLICATE
  *
  * status on setup: CONFIRMED | HELD (first tip sent, monthly is on),
  * SCHEDULED (nothing charged yet, first tip on startDate), or the same
@@ -42,6 +48,14 @@ class RecurringTipController(private val service: RecurringTipService) {
         val startDate: String? = null
     )
 
+    data class EditRecurringTipRequest(
+        val tip: CreateTipRequest,
+        val baseAmount: BigDecimal? = null,
+        val coverFees: Boolean = false,
+        /** 1–28. */
+        val dayOfMonth: Int
+    )
+
     data class RecurringTipResult(val status: String, val recurring: RecurringTipDto? = null)
 
     @PostMapping
@@ -58,6 +72,11 @@ class RecurringTipController(private val service: RecurringTipService) {
     @PostMapping("/{id}/resume")
     fun resume(@PathVariable id: UUID): RecurringTipResult =
         service.resume(id, me()).let { RecurringTipResult(it.status, it.recurring) }
+
+    @PostMapping("/{id}/edit")
+    fun edit(@PathVariable id: UUID, @RequestBody req: EditRecurringTipRequest): RecurringTipResult =
+        service.edit(id, me(), req.tip, req.baseAmount, req.coverFees, req.dayOfMonth)
+            .let { RecurringTipResult(it.status, it.recurring) }
 
     @PostMapping("/{id}/cancel")
     fun cancel(@PathVariable id: UUID): RecurringTipResult =
